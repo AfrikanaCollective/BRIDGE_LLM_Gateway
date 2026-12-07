@@ -172,10 +172,10 @@ the request is for (chat/vision via `handle_request()`, embeddings via
 
 ### 4.5 Provider failover
 - Each model maps to an **ordered list of Ollama backends**. In this
-  deployment that's 3 real hosts, and — this is a real, deliberate
+  deployment that's 2 real hosts, and — this is a real, deliberate
   constraint, not a simplification for the docs — they run **different
-  models**: `qwen3.5:9b`, `qwen3.8:27b` and `qwen3.6:35b`, one per host,
-  each failing over to the other two (see `gateway/admin/routing.yaml`
+  models**: `qwen3.5:9b` and `qwen3.6:35b`, one per host,
+  each failing over to the other (see `gateway/admin/routing.yaml`
   for the exact per-host chains). Failover is "stay
   answering, on whatever's available," not "identical output from a
   backup." No cloud fallback in v1 (see §10c — scoped down from the

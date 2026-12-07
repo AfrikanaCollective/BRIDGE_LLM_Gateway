@@ -100,7 +100,7 @@ async def test_registry_raises_for_unconfigured_model(redis, backends):
 @pytest.mark.asyncio
 async def test_real_routing_yaml_resolves_heterogeneous_model_chain(redis):
     """gateway/admin/routing.yaml's actual chain fails over qwen3.5:9b to
-    DIFFERENT models (qwen3.8:27b, then qwen3.6:35b) — not just the same
+    a DIFFERENT model (qwen3.6:35b) — not just the same
     model mirrored on a backup box. Confirms BackendRegistry.from_yaml
     resolves each entry's target_model correctly and defaults it to the
     logical model name when no override is given
@@ -110,17 +110,15 @@ async def test_real_routing_yaml_resolves_heterogeneous_model_chain(redis):
     registry = BackendRegistry.from_yaml(settings.routing_config_path, breaker)
 
     backends = await registry.get_backends("qwen3.5:9b")
-    assert [b.id for b in backends] == ["ollama-primary", "ollama-secondary-1", "ollama-secondary-2"]
+    assert [b.id for b in backends] == ["ollama-primary", "ollama-secondary"]
 
     by_id = {b.id: b for b in backends}
     # Primary mirrors the requested model (no override in the YAML).
     assert by_id["ollama-primary"].target_model == "qwen3.5:9b"
     assert by_id["ollama-primary"].base_url == "http://172.17.0.1:11434"
-    # Secondaries run a different model entirely.
-    assert by_id["ollama-secondary-1"].target_model == "qwen3.8:27b"
-    assert by_id["ollama-secondary-1"].base_url == "http://172.16.13.67:11434"
-    assert by_id["ollama-secondary-2"].target_model == "qwen3.6:35b"
-    assert by_id["ollama-secondary-2"].base_url == "http://172.16.13.68:11434"
+    # Secondary runs a different model entirely.
+    assert by_id["ollama-secondary"].target_model == "qwen3.6:35b"
+    assert by_id["ollama-secondary"].base_url == "http://172.16.13.68:11434"
 
 
 @pytest.mark.asyncio

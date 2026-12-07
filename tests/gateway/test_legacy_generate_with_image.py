@@ -141,3 +141,56 @@ async def test_empty_model_falls_back_to_default_not_passed_through(client, serv
 
     assert resp.status_code == 200, resp.text
     assert service.requests[-1].model == app_module.config.MODEL_NAME
+
+
+# ---- Optional sampling overrides (temperature-sweep error analysis) ----
+
+async def test_omitted_sampling_keeps_deterministic_defaults(client, service):
+    resp = await _post(client)
+
+    assert resp.status_code == 200, resp.text
+    req = service.requests[-1]
+    defaults = ChatCompletionRequest(model="x", messages=[])
+    assert (req.temperature, req.top_k, req.top_p, req.seed) == (
+        defaults.temperature, defaults.top_k, defaults.top_p, defaults.seed
+    )
+    assert resp.json()["metrics"]["sampling"] == {
+        "temperature": defaults.temperature,
+        "top_k": defaults.top_k,
+        "top_p": defaults.top_p,
+        "seed": defaults.seed,
+    }
+
+
+async def test_sampling_overrides_are_passed_through_and_echoed(client, service):
+    resp = await _post(client, temperature="0.75", top_k="40", top_p="0.9", seed="7")
+
+    assert resp.status_code == 200, resp.text
+    req = service.requests[-1]
+    assert (req.temperature, req.top_k, req.top_p, req.seed) == (0.75, 40, 0.9, 7)
+    assert resp.json()["metrics"]["sampling"] == {
+        "temperature": 0.75, "top_k": 40, "top_p": 0.9, "seed": 7,
+    }
+    # Legacy top-level contract unchanged.
+    assert set(resp.json()) == {"response", "model", "timestamp", "metrics"}
+
+
+async def test_partial_sampling_override_keeps_other_defaults(client, service):
+    resp = await _post(client, temperature="0.5")
+
+    assert resp.status_code == 200, resp.text
+    req = service.requests[-1]
+    defaults = ChatCompletionRequest(model="x", messages=[])
+    assert req.temperature == 0.5
+    assert (req.top_k, req.top_p, req.seed) == (defaults.top_k, defaults.top_p, defaults.seed)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("temperature", "-0.1"), ("temperature", "2.5"), ("top_k", "0"), ("top_p", "0"), ("top_p", "1.5")],
+)
+async def test_out_of_range_sampling_is_rejected_422(client, service, field, value):
+    resp = await _post(client, **{field: value})
+
+    assert resp.status_code == 422, resp.text
+    assert service.requests == []

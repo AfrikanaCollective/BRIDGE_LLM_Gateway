@@ -56,8 +56,8 @@ reference — start here if you're implementing) ·
   backends; a background health check (real generation, not just a
   liveness ping) and circuit breaker route around a down/degraded backend.
   Each chain tries the requested model first, then fails over to the
-  other two *different* models (`qwen3.5:9b`, `qwen3.8:27b`,
-  `qwen3.6:35b`, one per host — see `gateway/admin/routing.yaml`), not
+  other *different* model (`qwen3.5:9b`, `qwen3.6:35b`, one per host —
+  see `gateway/admin/routing.yaml`), not
   identical replicas — the response always reports which model actually
   answered.
 - **Observability.** Prometheus metrics, OpenTelemetry tracing (2 spans per
@@ -146,11 +146,10 @@ external web app (see "Consumers" below and ARCHITECTURE.md §9).
   - primary — `172.17.0.1:11434` — `qwen3.5:9b` (chat) and
     `qllama/bge-large-en-v1.5:latest` (embeddings — `ollama pull
     qllama/bge-large-en-v1.5:latest`)
-  - secondary 1 — `172.16.13.67:11434` — `qwen3.8:27b`
-  - secondary 2 — `172.16.13.68:11434` — `qwen3.6:35b`
-  - The gateway degrades to reduced capacity (fewer failover hops) if a
-    secondary is unreachable, not a hard failure — but for full parity
-    with the configured chains, all three should be up. The embedding
+  - secondary — `172.16.13.68:11434` — `qwen3.6:35b`
+  - The gateway degrades to reduced capacity (no failover hop) if one
+    backend is unreachable, not a hard failure — but for full parity
+    with the configured chains, both should be up. The embedding
     model has no failover backend configured today (single entry on
     `ollama-primary`) — see `ARCHITECTURE.md` §13.3.
 

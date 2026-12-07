@@ -309,6 +309,17 @@ async def generate_with_image(
         # is a guard in case that framework behaviour changes, so an empty
         # model never reaches policy/routing as a confusing 403/503.
         model: str = Form(default=config.MODEL_NAME, min_length=1),
+        # Optional sampling overrides (e.g. temperature-sweep error analysis).
+        # Omitted -> ChatCompletionRequest defaults (temperature=0, top_k=1,
+        # top_p=1, seed=42: deterministic greedy decoding), so existing
+        # callers are unaffected. Note top_k=1 makes decoding greedy whatever
+        # the temperature, so a caller raising temperature must raise top_k
+        # too. The values actually applied are echoed in metrics.sampling so
+        # a caller can verify they were honoured.
+        temperature: float | None = Form(default=None, ge=0.0, le=2.0),
+        top_k: int | None = Form(default=None, ge=1),
+        top_p: float | None = Form(default=None, gt=0.0, le=1.0),
+        seed: int | None = Form(default=None),
         tenant_and_key: tuple = Depends(_generate_with_image_auth_dep),
 ):
     """Generate response based on image and text prompt.
@@ -345,10 +356,25 @@ async def generate_with_image(
     ext = (image.filename or "").rsplit(".", 1)[-1].lower()
     media_type = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext or 'png'}"
 
-    logger.info(f"Processing image: {image.filename} ({media_type}) model={model}")
+    sampling_overrides = {
+        name: value
+        for name, value in (
+            ("temperature", temperature),
+            ("top_k", top_k),
+            ("top_p", top_p),
+            ("seed", seed),
+        )
+        if value is not None
+    }
+
+    logger.info(
+        f"Processing image: {image.filename} ({media_type}) model={model}"
+        + (f" sampling={sampling_overrides}" if sampling_overrides else "")
+    )
     logger.info(f"Image size: {len(image_data) / (1024 * 1024):.2f} MBs")
 
     chat_request = ChatCompletionRequest(
+        **sampling_overrides,
         model=model,
         messages=[
             Message(
@@ -428,6 +454,12 @@ async def generate_with_image(
             "prompt_eval_count": result.usage.prompt_tokens,
             "eval_count": result.usage.completion_tokens,
             "done_reason": result.finish_reason,
+            "sampling": {
+                "temperature": chat_request.temperature,
+                "top_k": chat_request.top_k,
+                "top_p": chat_request.top_p,
+                "seed": chat_request.seed,
+            },
         },
     }
 

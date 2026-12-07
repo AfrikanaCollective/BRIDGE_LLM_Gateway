@@ -64,13 +64,13 @@ day-to-day implementation decisions.
 │         ▼  response (or typed GatewayError)                            │
 └───────────────────────────┬─────────────────────────────────────────────┘
                             │
-              ┌─────────────┼──────────────┬───────────────┬───────────────┐
-              ▼             ▼              ▼               ▼               ▼
-        ┌──────────┐  ┌──────────┐  ┌──────────────┐ ┌────────────┐  ┌────────────┐
-        │  Redis   │  │ Postgres │  │Ollama:primary│ │Ollama:sec-1│  │Ollama:sec-2│
-        │ (buckets,│  │ (SQLite  │  │172.17.0.1    │ │172.16.13.67│  │172.16.13.68│
-        │ budgets, │  │  in dev) │  │qwen3.5:9b    │ │qwen3.8:27b │  │qwen3.6:35b │
-        │ breaker) │  │ tenants, │  └──────────────┘ └────────────┘  └────────────┘
+              ┌─────────────┼──────────────┬───────────────┐
+              ▼             ▼              ▼               ▼
+        ┌──────────┐  ┌──────────┐  ┌──────────────┐ ┌────────────┐
+        │  Redis   │  │ Postgres │  │Ollama:primary│ │Ollama:sec  │
+        │ (buckets,│  │ (SQLite  │  │172.17.0.1    │ │172.16.13.68│
+        │ budgets, │  │  in dev) │  │qwen3.5:9b    │ │qwen3.6:35b │
+        │ breaker) │  │ tenants, │  └──────────────┘ └────────────┘
         │          │  │ usage    │
         └──────────┘  └──────────┘          (see §6.5 — different models,
                                               not mirrored replicas)
@@ -311,18 +311,15 @@ body: `{"error": {"type": "...", "message": "...", "request_id": "..."}}`.
 ### 6.1 Backend registry
 
 Static config in `gateway/admin/routing.yaml`. The real chain in this
-deployment is 3 backends deep, and — this matters, see §6.5 — the two
-secondaries run **different models**, not copies of the primary:
+deployment is 2 backends deep, and — this matters, see §6.5 — the
+secondary runs a **different model**, not a copy of the primary:
 
 ```yaml
 backends:
   ollama-primary:
     base_url: http://172.17.0.1:11434
     keep_alive: 5m
-  ollama-secondary-1:
-    base_url: http://172.16.13.67:11434
-    keep_alive: 5m
-  ollama-secondary-2:
+  ollama-secondary:
     base_url: http://172.16.13.68:11434
     keep_alive: 5m
 
@@ -331,17 +328,13 @@ models:
     - backend: ollama-primary
       priority: 0
       # no model_name override — mirrors the requested model
-    - backend: ollama-secondary-1
-      model_name: "qwen3.8:27b"
-      priority: 1
-    - backend: ollama-secondary-2
+    - backend: ollama-secondary
       model_name: "qwen3.6:35b"
-      priority: 2
-  # "qwen3.8:27b": secondary-1 -> secondary-2 (qwen3.6:35b) -> primary (qwen3.5:9b)
-  # "qwen3.6:35b": secondary-2 -> secondary-1 (qwen3.8:27b) -> primary (qwen3.5:9b)
+      priority: 1
+  # "qwen3.6:35b": secondary -> primary (qwen3.5:9b)
 ```
 
-`GATEWAY_MAX_FAILOVER_ATTEMPTS` must be `>=` the longest chain here (3) or
+`GATEWAY_MAX_FAILOVER_ATTEMPTS` must be `>=` the longest chain here (2) or
 trailing entries are silently never tried — see `gateway/config.py`.
 
 `routing.yaml` has a second, parallel top-level section,
@@ -376,8 +369,9 @@ Per `(backend_id, model)`:
   reported as an error, not retried — retrying after partial output risks
   double-charging the budget and duplicating GPU work for output the caller
   may have already partially received (PRD §10b).
-- Max attempts: `MAX_FAILOVER_ATTEMPTS` (default 3, matching the real
-  3-backend chain in `routing.yaml` — see §6.1).
+- Max attempts: `MAX_FAILOVER_ATTEMPTS` (default 3; the real chain in
+  `routing.yaml` is currently 2 backends deep, so this has headroom — see
+  §6.1).
 - Failing over to a cold backend (model not resident in VRAM) trades an
   outage for a load-time latency spike — this is expected, not a bug.
   `gateway_model_load_seconds` is a named metric specifically so this is
@@ -391,14 +385,15 @@ The failover chains in this deployment are **not** the same model
 mirrored on backup hardware. Each model runs on exactly one host, so
 every failover hop lands on a different model:
 
-| Requested | Priority 0 | Priority 1 | Priority 2 |
-|---|---|---|---|
-| `qwen3.5:9b` | `ollama-primary` `qwen3.5:9b` | `ollama-secondary-1` `qwen3.8:27b` | `ollama-secondary-2` `qwen3.6:35b` |
-| `qwen3.8:27b` | `ollama-secondary-1` `qwen3.8:27b` | `ollama-secondary-2` `qwen3.6:35b` | `ollama-primary` `qwen3.5:9b` |
-| `qwen3.6:35b` | `ollama-secondary-2` `qwen3.6:35b` | `ollama-secondary-1` `qwen3.8:27b` | `ollama-primary` `qwen3.5:9b` |
+| Requested | Priority 0 | Priority 1 |
+|---|---|---|
+| `qwen3.5:9b` | `ollama-primary` `qwen3.5:9b` | `ollama-secondary` `qwen3.6:35b` |
+| `qwen3.6:35b` | `ollama-secondary` `qwen3.6:35b` | `ollama-primary` `qwen3.5:9b` |
 
-Hosts: `ollama-primary` `172.17.0.1:11434`, `ollama-secondary-1`
-`172.16.13.67:11434`, `ollama-secondary-2` `172.16.13.68:11434`.
+Hosts: `ollama-primary` `172.17.0.1:11434`, `ollama-secondary`
+`172.16.13.68:11434`. (A third host, `172.16.13.67`, serving
+`qwen3.8:27b`, was decommissioned on 2026-12-07; that model and its chain
+were removed from `routing.yaml`.)
 
 This changes what "failover" means and touches several parts of the
 design that assumed (or would naturally default to) identical models
@@ -414,7 +409,7 @@ across a chain:
 - **`ChatCompletionResponse.model` reports what actually answered, not
   what was requested** — consistent with how most chat-completion APIs
   use that field. A request for `qwen3.5:9b` that fails over to
-  `ollama-secondary-1` gets `model="qwen3.8:27b"` back, so the caller
+  `ollama-secondary` gets `model="qwen3.6:35b"` back, so the caller
   (and `app.py`'s legacy handler, which surfaces it in the response's
   `metrics.backend_used` alongside it) can tell a fallback model answered.
 - **Rate limiting and budgeting stay keyed on the requested model**, not
@@ -426,10 +421,10 @@ across a chain:
 - **`UsageRecord` carries both**: `model` (requested, the
   rate-limit/budget key) and `served_model` (actual, nullable — set only
   on success). This is the field to query when auditing "how often did
-  tenant X actually get answered by the 27B fallback instead of the 9B
+  tenant X actually get answered by the 35B fallback instead of the 9B
   primary."
 - **Expect materially different latency and output characteristics on
-  failover** — `qwen3.8:27b` and `qwen3.5:9b` are not drop-in
+  failover** — `qwen3.6:35b` and `qwen3.5:9b` are not drop-in
   equivalents of each other in speed or extraction behavior (the
   external web app's form-extraction use case cares about this, even
   though that logic no longer lives in this repo — §9). This is a
@@ -616,9 +611,9 @@ the request and the usage record.
 ## 10. Deployment (Docker Compose)
 
 Services: `gateway` (this app), `redis`, `postgres`, `prometheus`,
-`grafana`. Ollama itself is **not** containerized by this stack — all
-three backends in the failover chain are separate real hosts, reached
-directly over the network (`172.17.0.1`, `172.16.13.67`, `172.16.13.68`;
+`grafana`. Ollama itself is **not** containerized by this stack — both
+backends in the failover chain are separate real hosts, reached
+directly over the network (`172.17.0.1`, `172.16.13.68`;
 see §6.1/§6.5), not spun up by this compose file.
 `gateway/admin/routing.yaml`, not `.env.example`, is the source of truth
 for that topology — `.env.example`'s `OLLAMA_BASE_URL`/`MODEL_NAME` only

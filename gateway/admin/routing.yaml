@@ -8,89 +8,65 @@
 #
 # These chains are heterogeneous: once a request exhausts the backends
 # serving the requested model, it fails over to a DIFFERENT model (e.g.
-# "qwen3.5:9b" falls over to qwen3.8:27b, then qwen3.6:35b). `model_name`
-# on a routing entry is what makes that possible: it's the model actually
-# requested from THAT backend, overriding the top-level "qwen3.5:9b" key
-# (which is what tenants request and are rate-limited/budgeted against —
-# see gateway/models/provider.py's target_model and
-# ChatCompletionResponse.model in gateway/models/chat.py for how callers
-# find out which model actually answered).
+# "qwen3.5:9b" falls over to qwen3.6:35b). `model_name` on a routing entry
+# is what makes that possible: it's the model actually requested from THAT
+# backend, overriding the top-level "qwen3.5:9b" key (which is what tenants
+# request and are rate-limited/budgeted against — see
+# gateway/models/provider.py's target_model and ChatCompletionResponse.model
+# in gateway/models/chat.py for how callers find out which model actually
+# answered).
 #
-# Operational note: qwen3.5:9b, qwen3.8:27b and qwen3.6:35b differ in size
-# — expect different latency and output characteristics on failover, not
-# just "the same thing on a backup box." Keep `keep_alive` high on every
-# backend; a cold secondary adds full model-load latency on top of being a
-# different model (ARCHITECTURE.md §6.4).
+# Operational note: qwen3.5:9b and qwen3.6:35b differ in size — expect
+# different latency and output characteristics on failover, not just "the
+# same thing on a backup box." Keep `keep_alive` high on every backend; a
+# cold secondary adds full model-load latency on top of being a different
+# model (ARCHITECTURE.md §6.4).
+#
+# 2026-12-07: the former ollama-secondary-1 host (172.16.13.67, which
+# served qwen3.8:27b) no longer exists. It and the "qwen3.8:27b" model
+# were removed; the former ollama-secondary-2 is now ollama-secondary.
 
 backends:
   ollama-primary:
     base_url: http://172.17.0.1:11434
     enabled: true
     keep_alive: 5m
-  ollama-secondary-1:
-    base_url: http://172.16.13.67:11434
-    enabled: true
-    keep_alive: 5m
-  ollama-secondary-2:
+  ollama-secondary:
     base_url: http://172.16.13.68:11434
     enabled: true
     keep_alive: 5m
 
 models:
   # Each model lives on exactly one backend:
-  #   qwen3.5:9b  -> ollama-primary     (172.17.0.1)
-  #   qwen3.8:27b -> ollama-secondary-1 (172.16.13.67)
-  #   qwen3.6:35b -> ollama-secondary-2 (172.16.13.68)
+  #   qwen3.5:9b  -> ollama-primary   (172.17.0.1)
+  #   qwen3.6:35b -> ollama-secondary (172.16.13.68)
   # Every chain tries the requested model first, then fails over to the
-  # other two models on their own backends (via model_name).
+  # other model on its own backend (via model_name).
 
-  # Config A: qwen3.5:9b, failing over to qwen3.8:27b, then qwen3.6:35b.
+  # Config A: qwen3.5:9b, failing over to qwen3.6:35b.
   "qwen3.5:9b":
     - backend: ollama-primary
       priority: 0
       # no model_name override — this backend mirrors the requested model
-    - backend: ollama-secondary-1
-      model_name: "qwen3.8:27b"
-      priority: 1
-    - backend: ollama-secondary-2
+    - backend: ollama-secondary
       model_name: "qwen3.6:35b"
-      priority: 2
+      priority: 1
 
-  # Config B: qwen3.8:27b, failing over to qwen3.6:35b, then qwen3.5:9b.
+  # Config C: qwen3.6:35b, failing over to qwen3.5:9b.
   # The circuit breaker is keyed per (backend_id, model), so these
   # entries' health state is tracked independently of the same backends'
-  # entries under configs A/C.
-  #
-  # A caller opts into this profile by requesting model="qwen3.8:27b"
-  # in POST /v1/chat/completions. Requesting tenants need a rate_limit/
-  # budget policy that covers "qwen3.8:27b" (see
-  # gateway/admin/tenants.yaml); default-deny applies as for any model.
-  "qwen3.8:27b":
-    - backend: ollama-secondary-1
-      priority: 0
-      # no model_name override — this backend mirrors the requested model
-    - backend: ollama-secondary-2
-      model_name: "qwen3.6:35b"
-      priority: 1
-    - backend: ollama-primary
-      model_name: "qwen3.5:9b"
-      priority: 2
-
-  # Config C: qwen3.6:35b, failing over to qwen3.8:27b, then qwen3.5:9b.
+  # entries under config A.
   #
   # A caller opts into this profile by requesting model="qwen3.6:35b".
   # Requesting tenants need a rate_limit/budget policy that covers
   # "qwen3.6:35b" (see gateway/admin/tenants.yaml).
   "qwen3.6:35b":
-    - backend: ollama-secondary-2
+    - backend: ollama-secondary
       priority: 0
       # no model_name override — this backend mirrors the requested model
-    - backend: ollama-secondary-1
-      model_name: "qwen3.8:27b"
-      priority: 1
     - backend: ollama-primary
       model_name: "qwen3.5:9b"
-      priority: 2
+      priority: 1
 
 # Same shape as `models:` above, but for embedding models — kept as a
 # separate section (not another entry under `models:`) because a logical
